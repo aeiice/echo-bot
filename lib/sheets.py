@@ -5,107 +5,72 @@ from datetime import datetime, timedelta
 import gspread
 from google.oauth2.service_account import Credentials
 
+
 SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
     "https://www.googleapis.com/auth/drive"
 ]
 
 
-def get_worksheet():
-    try:
-        service_account = json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT"])
+def get_client():
 
-        credentials = Credentials.from_service_account_info(
-            service_account,
-            scopes=SCOPES
-        )
-
-        client = gspread.authorize(credentials)
-
-        spreadsheet = client.open("chonkypigs")
-
-        worksheet = spreadsheet.worksheet("Weights")
-
-        return worksheet
-
-    except Exception as e:
-        print("========== GOOGLE SHEETS ERROR ==========")
-        print(type(e).__name__)
-        print(str(e))
-        raise
-
-
-def save_weight(pet, grams):
-
-    worksheet = get_worksheet()
-
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    worksheet.append_row([
-        timestamp,
-        pet,
-        grams,
-        ""
-    ])
-
-
-def latest_weight(pet):
-
-    worksheet = get_worksheet()
-
-    rows = worksheet.get_all_records()
-
-    pet_rows = [
-        row for row in rows
-        if row["pet"].lower() == pet.lower()
-    ]
-
-    if not pet_rows:
-        return None
-
-    return pet_rows[-1]
-
-def get_pets_sheet():
-    service_account = json.loads(os.environ["GOOGLE_SERVICE_ACCOUNT"])
+    service_account = json.loads(
+        os.environ["GOOGLE_SERVICE_ACCOUNT"]
+    )
 
     credentials = Credentials.from_service_account_info(
         service_account,
         scopes=SCOPES
     )
 
-    client = gspread.authorize(credentials)
-
-    spreadsheet = client.open("chonkypigs")
-
-    return spreadsheet.worksheet("Pets")
+    return gspread.authorize(credentials)
 
 
-def get_pet_list():
+def get_spreadsheet():
 
-    sheet = get_pets_sheet()
+    client = get_client()
 
-    values = sheet.col_values(1)
-
-    if len(values) <= 1:
-        return []
-
-    return [pet.strip() for pet in values[1:] if pet.strip()]
+    return client.open("chonkypigs")
 
 
-def add_pet(name):
+def get_worksheet():
 
-    sheet = get_pets_sheet()
+    try:
 
-    pets = [p.lower() for p in get_pet_list()]
+        spreadsheet = get_spreadsheet()
 
-    if name.lower() in pets:
-        return False
+        return spreadsheet.worksheet("Weights")
 
-    sheet.append_row([name.title()])
+    except Exception as e:
 
-    return True
+        print("========== GOOGLE SHEETS ERROR ==========")
+        print(type(e).__name__)
+        print(str(e))
 
-def get_week(pet):
+        raise
+
+
+# ============================================================
+# WEIGHTS
+# ============================================================
+
+def save_weight(pet, grams, username):
+
+    worksheet = get_worksheet()
+
+    timestamp = datetime.now().strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+
+    worksheet.append_row([
+        timestamp,
+        pet,
+        grams,
+        username
+    ])
+
+
+def get_week():
 
     worksheet = get_worksheet()
 
@@ -117,15 +82,19 @@ def get_week(pet):
 
     for row in rows:
 
-        if row["pet"].lower() != pet.lower():
+        try:
+
+            timestamp = datetime.strptime(
+                row["timestamp"],
+                "%Y-%m-%d %H:%M:%S"
+            )
+
+        except (KeyError, ValueError):
+
             continue
 
-        timestamp = datetime.strptime(
-            row["timestamp"],
-            "%Y-%m-%d %H:%M:%S"
-        )
-
         if timestamp >= cutoff:
+
             results.append(row)
 
     results.sort(
@@ -137,7 +106,8 @@ def get_week(pet):
 
     return results
 
-def get_month(pet):
+
+def get_month():
 
     worksheet = get_worksheet()
 
@@ -149,17 +119,21 @@ def get_month(pet):
 
     for row in rows:
 
-        if row["pet"].lower() != pet.lower():
+        try:
+
+            timestamp = datetime.strptime(
+                row["timestamp"],
+                "%Y-%m-%d %H:%M:%S"
+            )
+
+        except (KeyError, ValueError):
+
             continue
 
-        timestamp = datetime.strptime(
-            row["timestamp"],
-            "%Y-%m-%d %H:%M:%S"
-        )
-
         if timestamp >= cutoff:
+
             results.append(row)
-            
+
     results.sort(
         key=lambda r: datetime.strptime(
             r["timestamp"],
@@ -169,7 +143,8 @@ def get_month(pet):
 
     return results
 
-def delete_last_weight():
+
+def delete_last_weight(username):
 
     worksheet = get_worksheet()
 
@@ -179,12 +154,130 @@ def delete_last_weight():
     if len(rows) <= 1:
         return None
 
-    last_row = rows[-1]
+    # Search backwards for this user's latest entry
+    for sheet_row_number in range(len(rows), 1, -1):
 
-    worksheet.delete_rows(len(rows))
+        row = rows[sheet_row_number - 1]
 
-    return {
-        "timestamp": last_row[0],
-        "pet": last_row[1],
-        "weight": last_row[2]
-    }
+        # timestamp | pet | weight | user
+        if len(row) >= 4:
+
+            row_user = row[3].strip().lower()
+
+            if row_user == username.lower():
+
+                deleted = {
+                    "timestamp": row[0],
+                    "pet": row[1],
+                    "weight": row[2],
+                    "user": row[3]
+                }
+
+                worksheet.delete_rows(
+                    sheet_row_number
+                )
+
+                return deleted
+
+    return None
+
+
+# ============================================================
+# PETS
+# ============================================================
+
+def get_pets_sheet():
+
+    spreadsheet = get_spreadsheet()
+
+    return spreadsheet.worksheet("Pets")
+
+
+def get_pet_list():
+
+    sheet = get_pets_sheet()
+
+    values = sheet.col_values(1)
+
+    if len(values) <= 1:
+
+        return []
+
+    return [
+        pet.strip()
+        for pet in values[1:]
+        if pet.strip()
+    ]
+
+
+def add_pet(name):
+
+    sheet = get_pets_sheet()
+
+    pets = [
+        p.lower()
+        for p in get_pet_list()
+    ]
+
+    if name.lower() in pets:
+
+        return False
+
+    sheet.append_row([
+        name.title()
+    ])
+
+    return True
+
+
+# ============================================================
+# USERS
+# ============================================================
+
+def get_users_sheet():
+
+    spreadsheet = get_spreadsheet()
+
+    return spreadsheet.worksheet("Users")
+
+
+def get_user_list():
+
+    sheet = get_users_sheet()
+
+    values = sheet.col_values(1)
+
+    if len(values) <= 1:
+
+        return []
+
+    return [
+        user.strip()
+        for user in values[1:]
+        if user.strip()
+    ]
+
+
+def user_exists(username):
+
+    users = get_user_list()
+
+    return any(
+        user.lower() == username.lower()
+        for user in users
+    )
+
+
+def add_user(username):
+
+    sheet = get_users_sheet()
+
+    if user_exists(username):
+
+        return False
+
+    sheet.append_row([
+        username
+    ])
+
+    return True
