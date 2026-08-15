@@ -23,8 +23,9 @@ from lib.sheets import (
     get_week,
     get_month,
     delete_last_weight,
-    user_exists,
-    add_user,
+    get_user,
+    save_user,
+    username_exists,
 )
 
 
@@ -38,7 +39,10 @@ TOKEN = os.environ.get("TOKEN")
 # START
 # ============================================================
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def start(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
 
     await update.message.reply_text(
         """🐹 Pig Weight Tracker
@@ -75,119 +79,21 @@ async def user_command(
     context: ContextTypes.DEFAULT_TYPE
 ):
 
+    telegram_id = update.effective_user.id
+
+    # Make sure the user exists in the Users sheet.
+    # An empty username means they are currently
+    # choosing their preferred username.
+    if get_user(telegram_id) is None:
+
+        save_user(
+            telegram_id,
+            ""
+        )
+
     await update.message.reply_text(
         "👤 Enter your preferred username:"
     )
-
-
-# ============================================================
-# WEIGHT ENTRY
-# ============================================================
-
-async def echo(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
-
-    text = update.message.text.strip()
-
-    # --------------------------------------------------------
-    # Check whether this message is a username being set
-    # --------------------------------------------------------
-
-    # We use a small environment-independent marker in
-    # context.user_data. However, because Vercel is serverless,
-    # the actual username setup is handled using the message
-    # immediately after /user through a temporary command state.
-    #
-    # For now, normal text is treated as a weight entry.
-    # --------------------------------------------------------
-
-    result = parse_weight(text)
-
-    if result is None:
-
-        await update.message.reply_text(
-            "❌ Invalid format.\n\n"
-            "Example:\n"
-            "Butter 900g"
-        )
-
-        return
-
-    if result == "UNKNOWN_PET":
-
-        await update.message.reply_text(
-            "❌ Unknown pet.\n\n"
-            "Use /listpets to see available pets."
-        )
-
-        return
-
-    pet, grams = result
-
-    # --------------------------------------------------------
-    # Find the user's preferred username
-    # --------------------------------------------------------
-
-    # Telegram's username is NOT being used.
-    # We use a local mapping stored in the Users sheet.
-    #
-    # The username is supplied through /user.
-    #
-    # Since the current design intentionally avoids Telegram IDs,
-    # we identify the user through their Telegram username when
-    # available.
-    # --------------------------------------------------------
-
-    telegram_username = None
-
-    if update.effective_user:
-
-        telegram_username = (
-            update.effective_user.username
-        )
-
-    if not telegram_username:
-
-        await update.message.reply_text(
-            "⚠️ I can't identify your Telegram account.\n\n"
-            "Please set a Telegram username in Telegram first."
-        )
-
-        return
-
-    if not user_exists(telegram_username):
-
-        await update.message.reply_text(
-            "⚠️ Please set your preferred username first "
-            "using /user."
-        )
-
-        return
-
-    try:
-
-        save_weight(
-            pet,
-            grams,
-            telegram_username
-        )
-
-        await update.message.reply_text(
-            f"""✅ Saved!
-
-🐹 {pet}
-
-Weight: {grams / 1000:.3f} kg
-👤 {telegram_username}"""
-        )
-
-    except Exception as e:
-
-        await update.message.reply_text(
-            f"❌ Error\n\n{e}"
-        )
 
 
 # ============================================================
@@ -257,6 +163,142 @@ async def listpets(
 
 
 # ============================================================
+# NORMAL TEXT / WEIGHT ENTRY
+# ============================================================
+
+async def echo(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+
+    text = update.message.text.strip()
+
+    telegram_id = update.effective_user.id
+
+    # --------------------------------------------------------
+    # Check whether this user is currently setting
+    # their preferred username.
+    # --------------------------------------------------------
+
+    current_user = get_user(
+        telegram_id
+    )
+
+    if current_user == "":
+
+        username = text.strip()
+
+        if not username:
+
+            await update.message.reply_text(
+                "⚠️ Username cannot be empty.\n\n"
+                "Please enter a username:"
+            )
+
+            return
+
+        if len(username) > 30:
+
+            await update.message.reply_text(
+                "⚠️ Username must be 30 characters or fewer."
+            )
+
+            return
+
+        if username_exists(username):
+
+            # Check if it belongs to this same user.
+            existing_user = get_user(
+                telegram_id
+            )
+
+            if existing_user.lower() != username.lower():
+
+                await update.message.reply_text(
+                    "⚠️ That username is already in use.\n\n"
+                    "Please choose another:"
+                )
+
+                return
+
+        save_user(
+            telegram_id,
+            username
+        )
+
+        await update.message.reply_text(
+            f"✅ Username set to: {username}"
+        )
+
+        return
+
+    # --------------------------------------------------------
+    # User has not registered yet
+    # --------------------------------------------------------
+
+    if current_user is None:
+
+        await update.message.reply_text(
+            "⚠️ Please set your username first.\n\n"
+            "Use /user"
+        )
+
+        return
+
+    # --------------------------------------------------------
+    # Normal weight parsing
+    # --------------------------------------------------------
+
+    result = parse_weight(text)
+
+    if result is None:
+
+        await update.message.reply_text(
+            "❌ Invalid format.\n\n"
+            "Example:\n"
+            "Butter 900g\n\n"
+            "or\n\n"
+            "Butter 0.9kg"
+        )
+
+        return
+
+    if result == "UNKNOWN_PET":
+
+        await update.message.reply_text(
+            "❌ Unknown pet.\n\n"
+            "Use /listpets to see available pets."
+        )
+
+        return
+
+    pet, grams = result
+
+    try:
+
+        save_weight(
+            pet,
+            grams,
+            current_user,
+            telegram_id
+        )
+
+        await update.message.reply_text(
+            f"""✅ Saved!
+
+🐹 {pet}
+
+Weight: {grams / 1000:.3f} kg"""
+        )
+
+    except Exception as e:
+
+        await update.message.reply_text(
+            f"❌ Error\n\n{e}"
+        )
+
+
+# ============================================================
 # WEEK
 # ============================================================
 
@@ -277,7 +319,9 @@ async def week(
 
             return
 
-        message = "📅 All Pigs - Last 7 Days\n\n"
+        message = (
+            "📅 All Pigs — Last 7 Days\n\n"
+        )
 
         for row in rows:
 
@@ -286,10 +330,14 @@ async def week(
                 "%Y-%m-%d %H:%M:%S"
             )
 
+            weight = int(
+                float(row["weight"])
+            )
+
             message += (
                 f"{dt.strftime('%d %b %I:%M %p')} "
                 f"• {row['pet']} "
-                f"- {int(float(row['weight']))}g"
+                f"- {weight}g"
             )
 
             if row.get("user"):
@@ -307,7 +355,9 @@ async def week(
     except Exception as e:
 
         await update.message.reply_text(
-            f"❌ Error\n\n{type(e).__name__}\n{e}"
+            f"❌ Error\n\n"
+            f"{type(e).__name__}\n"
+            f"{e}"
         )
 
 
@@ -332,7 +382,9 @@ async def month(
 
             return
 
-        message = "📅 All Pigs - Last 30 Days\n\n"
+        message = (
+            "📅 All Pigs — Last 30 Days\n\n"
+        )
 
         for row in rows:
 
@@ -341,10 +393,14 @@ async def month(
                 "%Y-%m-%d %H:%M:%S"
             )
 
+            weight = int(
+                float(row["weight"])
+            )
+
             message += (
                 f"{dt.strftime('%d %b')} "
                 f"• {row['pet']} "
-                f"- {int(float(row['weight']))}g"
+                f"- {weight}g"
             )
 
             if row.get("user"):
@@ -362,7 +418,9 @@ async def month(
     except Exception as e:
 
         await update.message.reply_text(
-            f"❌ Error\n\n{type(e).__name__}\n{e}"
+            f"❌ Error\n\n"
+            f"{type(e).__name__}\n"
+            f"{e}"
         )
 
 
@@ -377,33 +435,23 @@ async def undo(
 
     try:
 
-        telegram_username = None
+        telegram_id = update.effective_user.id
 
-        if update.effective_user:
+        current_user = get_user(
+            telegram_id
+        )
 
-            telegram_username = (
-                update.effective_user.username
-            )
-
-        if not telegram_username:
+        if current_user is None or current_user == "":
 
             await update.message.reply_text(
-                "⚠️ I can't identify your Telegram account."
-            )
-
-            return
-
-        if not user_exists(telegram_username):
-
-            await update.message.reply_text(
-                "⚠️ Please set your preferred username "
-                "first using /user."
+                "⚠️ Please set your username first.\n\n"
+                "Use /user"
             )
 
             return
 
         deleted = delete_last_weight(
-            telegram_username
+            telegram_id
         )
 
         if deleted is None:
@@ -414,25 +462,36 @@ async def undo(
 
             return
 
+        weight = int(
+            float(deleted["weight"])
+        )
+
+        dt = datetime.strptime(
+            deleted["timestamp"],
+            "%Y-%m-%d %H:%M:%S"
+        )
+
         await update.message.reply_text(
             f"""↩️ Last entry removed
 
 🐹 {deleted["pet"]}
 
-⚖️ {deleted["weight"]}g
+⚖️ {weight}g
 
-📅 {deleted["timestamp"]}"""
+📅 {dt.strftime("%d %b %Y %I:%M %p")}"""
         )
 
     except Exception as e:
 
         await update.message.reply_text(
-            f"❌ Error\n\n{type(e).__name__}\n{e}"
+            f"❌ Error\n\n"
+            f"{type(e).__name__}\n"
+            f"{e}"
         )
 
 
 # ============================================================
-# MAIN
+# MAIN TELEGRAM APPLICATION
 # ============================================================
 
 async def main(update_json):
@@ -445,31 +504,52 @@ async def main(update_json):
     )
 
     application.add_handler(
-        CommandHandler("start", start)
+        CommandHandler(
+            "start",
+            start
+        )
     )
 
     application.add_handler(
-        CommandHandler("user", user_command)
+        CommandHandler(
+            "user",
+            user_command
+        )
     )
 
     application.add_handler(
-        CommandHandler("addpet", addpet)
+        CommandHandler(
+            "addpet",
+            addpet
+        )
     )
 
     application.add_handler(
-        CommandHandler("listpets", listpets)
+        CommandHandler(
+            "listpets",
+            listpets
+        )
     )
 
     application.add_handler(
-        CommandHandler("week", week)
+        CommandHandler(
+            "week",
+            week
+        )
     )
 
     application.add_handler(
-        CommandHandler("month", month)
+        CommandHandler(
+            "month",
+            month
+        )
     )
 
     application.add_handler(
-        CommandHandler("undo", undo)
+        CommandHandler(
+            "undo",
+            undo
+        )
     )
 
     application.add_handler(
