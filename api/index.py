@@ -81,20 +81,20 @@ async def user_command(
 
     telegram_id = update.effective_user.id
 
-    # Make sure the user exists in the Users sheet.
-    # An empty username means they are currently
-    # choosing their preferred username.
-    if get_user(telegram_id) is None:
+    current_user = get_user(telegram_id)
 
-        save_user(
-            telegram_id,
-            ""
+    if current_user:
+
+        await update.message.reply_text(
+            f"👤 Your current username is: {current_user}\n\n"
+            "Enter your new preferred username:"
         )
 
-    await update.message.reply_text(
-        "👤 Enter your preferred username:"
-    )
+    else:
 
+        await update.message.reply_text(
+            "👤 Enter your preferred username:"
+        )
 
 # ============================================================
 # ADD PET
