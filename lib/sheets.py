@@ -6,6 +6,10 @@ import gspread
 from google.oauth2.service_account import Credentials
 
 
+# ============================================================
+# GOOGLE SHEETS CONFIGURATION
+# ============================================================
+
 SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
     "https://www.googleapis.com/auth/drive"
@@ -84,13 +88,20 @@ def save_weight(
     ])
 
 
+# ============================================================
+# GET LAST 7 DAYS
+# ============================================================
+
 def get_week():
 
     worksheet = get_worksheet()
 
     rows = worksheet.get_all_records()
 
-    cutoff = datetime.now() - timedelta(days=7)
+    cutoff = (
+        datetime.now()
+        - timedelta(days=7)
+    )
 
     results = []
 
@@ -120,6 +131,10 @@ def get_week():
 
     return results
 
+
+# ============================================================
+# GET LAST 30 DAYS
+# ============================================================
 
 def get_month():
 
@@ -127,7 +142,10 @@ def get_month():
 
     rows = worksheet.get_all_records()
 
-    cutoff = datetime.now() - timedelta(days=30)
+    cutoff = (
+        datetime.now()
+        - timedelta(days=30)
+    )
 
     results = []
 
@@ -157,6 +175,10 @@ def get_month():
 
     return results
 
+
+# ============================================================
+# UNDO LAST WEIGHT ENTRY
+# ============================================================
 
 def delete_last_weight(telegram_id):
 
@@ -166,11 +188,12 @@ def delete_last_weight(telegram_id):
 
     # Row 1 is the header
     if len(rows) <= 1:
+
         return None
 
-    # Search backwards through the sheet.
-    # This finds the latest entry belonging
-    # to this Telegram user.
+    # Search backwards through the sheet
+    # for this Telegram user's latest entry.
+
     for sheet_row_number in range(
         len(rows),
         1,
@@ -181,8 +204,11 @@ def delete_last_weight(telegram_id):
             sheet_row_number - 1
         ]
 
-        # timestamp | pet | weight | user | telegram_id
+        # Expected:
+        # timestamp | pet | weight | username | telegram_id
+
         if len(row) < 5:
+
             continue
 
         row_telegram_id = row[4].strip()
@@ -193,7 +219,7 @@ def delete_last_weight(telegram_id):
                 "timestamp": row[0],
                 "pet": row[1],
                 "weight": row[2],
-                "user": row[3]
+                "username": row[3]
             }
 
             worksheet.delete_rows(
@@ -230,6 +256,8 @@ def add_pet(name):
 
     sheet = get_pets_sheet()
 
+    name = name.strip()
+
     pets = [
         pet.lower()
         for pet in get_pet_list()
@@ -261,14 +289,19 @@ def get_user(telegram_id):
     for row in rows:
 
         stored_id = str(
-            row.get("telegram_id", "")
+            row.get(
+                "telegram_id",
+                ""
+            )
         ).strip()
 
         if stored_id == telegram_id:
 
-            return row.get(
-                "username",
-                ""
+            return str(
+                row.get(
+                    "username",
+                    ""
+                )
             ).strip()
 
     return None
@@ -285,28 +318,48 @@ def save_user(
 
     rows = sheet.get_all_records()
 
+    # --------------------------------------------------------
     # Update existing user
-    for index, row in enumerate(rows, start=2):
+    # --------------------------------------------------------
+
+    for index, row in enumerate(
+        rows,
+        start=2
+    ):
 
         stored_id = str(
-            row.get("telegram_id", "")
+            row.get(
+                "telegram_id",
+                ""
+            )
         ).strip()
 
         if stored_id == telegram_id:
 
+            # Update username
             sheet.update_cell(
                 index,
                 2,
-                username
+                username.strip()
+            )
+
+            # Turn off username-changing mode
+            sheet.update_cell(
+                index,
+                3,
+                "FALSE"
             )
 
             return
 
-
+    # --------------------------------------------------------
     # Add new user
+    # --------------------------------------------------------
+
     sheet.append_row([
         telegram_id,
-        username
+        username.strip(),
+        "FALSE"
     ])
 
 
@@ -321,11 +374,101 @@ def username_exists(username):
     for row in rows:
 
         stored_username = str(
-            row.get("username", "")
+            row.get(
+                "username",
+                ""
+            )
         ).strip().lower()
 
         if stored_username == username:
 
             return True
+
+    return False
+
+
+# ============================================================
+# USERNAME CHANGE STATE
+# ============================================================
+
+def set_username_changing(
+    telegram_id,
+    changing
+):
+
+    sheet = get_users_sheet()
+
+    rows = sheet.get_all_records()
+
+    telegram_id = str(telegram_id)
+
+    # --------------------------------------------------------
+    # Existing user
+    # --------------------------------------------------------
+
+    for index, row in enumerate(
+        rows,
+        start=2
+    ):
+
+        stored_id = str(
+            row.get(
+                "telegram_id",
+                ""
+            )
+        ).strip()
+
+        if stored_id == telegram_id:
+
+            sheet.update_cell(
+                index,
+                3,
+                "TRUE" if changing else "FALSE"
+            )
+
+            return True
+
+    # --------------------------------------------------------
+    # User does not exist yet
+    # --------------------------------------------------------
+
+    sheet.append_row([
+        telegram_id,
+        "",
+        "TRUE" if changing else "FALSE"
+    ])
+
+    return True
+
+
+def is_username_changing(
+    telegram_id
+):
+
+    sheet = get_users_sheet()
+
+    rows = sheet.get_all_records()
+
+    telegram_id = str(telegram_id)
+
+    for row in rows:
+
+        stored_id = str(
+            row.get(
+                "telegram_id",
+                ""
+            )
+        ).strip()
+
+        if stored_id == telegram_id:
+
+            value = str(
+                row.get(
+                    "changing_username",
+                    "FALSE"
+                )
+            ).strip().lower()
+
+            return value == "true"
 
     return False
