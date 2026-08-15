@@ -96,6 +96,11 @@ async def user_command(
             "👤 Enter your preferred username:"
         )
 
+    set_username_changing(
+        telegram_id,
+        True
+    )
+
 # ============================================================
 # ADD PET
 # ============================================================
@@ -171,110 +176,110 @@ async def echo(
     context: ContextTypes.DEFAULT_TYPE
 ):
 
-    text = update.message.text.strip()
+    try:
 
-    telegram_id = update.effective_user.id
+        text = update.message.text.strip()
 
-    # --------------------------------------------------------
-    # Check whether this user is currently setting
-    # their preferred username.
-    # --------------------------------------------------------
+        telegram_id = update.effective_user.id
 
-    current_user = get_user(
-        telegram_id
-    )
+        # ------------------------------------------------
+        # USERNAME CHANGE MODE
+        # ------------------------------------------------
 
-    if current_user == "":
+        if is_username_changing(telegram_id):
 
-        username = text.strip()
+            username = text.strip()
 
-        if not username:
-
-            await update.message.reply_text(
-                "⚠️ Username cannot be empty.\n\n"
-                "Please enter a username:"
-            )
-
-            return
-
-        if len(username) > 30:
-
-            await update.message.reply_text(
-                "⚠️ Username must be 30 characters or fewer."
-            )
-
-            return
-
-        if username_exists(username):
-
-            # Check if it belongs to this same user.
-            existing_user = get_user(
-                telegram_id
-            )
-
-            if existing_user.lower() != username.lower():
+            if not username:
 
                 await update.message.reply_text(
-                    "⚠️ That username is already in use.\n\n"
-                    "Please choose another:"
+                    "⚠️ Username cannot be empty.\n\n"
+                    "Please enter your preferred username:"
                 )
 
                 return
 
-        save_user(
-            telegram_id,
-            username
-        )
+            if len(username) > 30:
 
-        await update.message.reply_text(
-            f"✅ Username set to: {username}"
-        )
+                await update.message.reply_text(
+                    "⚠️ Username must be 30 characters or fewer."
+                )
 
-        return
+                return
 
-    # --------------------------------------------------------
-    # User has not registered yet
-    # --------------------------------------------------------
+            if username_exists(username):
 
-    if current_user is None:
+                # Allow the user to keep the same username
+                current_user = get_user(telegram_id)
 
-        await update.message.reply_text(
-            "⚠️ Please set your username first.\n\n"
-            "Use /user"
-        )
+                if username.lower() != current_user.lower():
 
-        return
+                    await update.message.reply_text(
+                        "⚠️ That username is already in use.\n\n"
+                        "Please choose another:"
+                    )
 
-    # --------------------------------------------------------
-    # Normal weight parsing
-    # --------------------------------------------------------
+                    return
 
-    result = parse_weight(text)
+            save_user(
+                telegram_id,
+                username
+            )
 
-    if result is None:
+            set_username_changing(
+                telegram_id,
+                False
+            )
 
-        await update.message.reply_text(
-            "❌ Invalid format.\n\n"
-            "Example:\n"
-            "Butter 900g\n\n"
-            "or\n\n"
-            "Butter 0.9kg"
-        )
+            await update.message.reply_text(
+                f"✅ Username changed to: {username}"
+            )
 
-        return
+            return
 
-    if result == "UNKNOWN_PET":
+        # ------------------------------------------------
+        # NORMAL USER CHECK
+        # ------------------------------------------------
 
-        await update.message.reply_text(
-            "❌ Unknown pet.\n\n"
-            "Use /listpets to see available pets."
-        )
+        current_user = get_user(telegram_id)
 
-        return
+        if current_user is None:
 
-    pet, grams = result
+            await update.message.reply_text(
+                "⚠️ Please set your username first.\n\n"
+                "Use /user"
+            )
 
-    try:
+            return
+
+        # ------------------------------------------------
+        # NORMAL WEIGHT ENTRY
+        # ------------------------------------------------
+
+        result = parse_weight(text)
+
+        if result is None:
+
+            await update.message.reply_text(
+                "❌ Invalid format.\n\n"
+                "Example:\n"
+                "Butter 900g\n\n"
+                "or\n\n"
+                "Butter 0.9kg"
+            )
+
+            return
+
+        if result == "UNKNOWN_PET":
+
+            await update.message.reply_text(
+                "❌ Unknown pet.\n\n"
+                "Use /listpets to see available pets."
+            )
+
+            return
+
+        pet, grams = result
 
         save_weight(
             pet,
@@ -294,9 +299,10 @@ Weight: {grams / 1000:.3f} kg"""
     except Exception as e:
 
         await update.message.reply_text(
-            f"❌ Error\n\n{e}"
+            f"❌ Error\n\n"
+            f"{type(e).__name__}\n"
+            f"{e}"
         )
-
 
 # ============================================================
 # WEEK
