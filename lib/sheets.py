@@ -12,6 +12,10 @@ SCOPES = [
 ]
 
 
+# ============================================================
+# GOOGLE SHEETS CONNECTION
+# ============================================================
+
 def get_client():
 
     service_account = json.loads(
@@ -35,26 +39,35 @@ def get_spreadsheet():
 
 def get_worksheet():
 
-    try:
+    spreadsheet = get_spreadsheet()
 
-        spreadsheet = get_spreadsheet()
+    return spreadsheet.worksheet("Weights")
 
-        return spreadsheet.worksheet("Weights")
 
-    except Exception as e:
+def get_pets_sheet():
 
-        print("========== GOOGLE SHEETS ERROR ==========")
-        print(type(e).__name__)
-        print(str(e))
+    spreadsheet = get_spreadsheet()
 
-        raise
+    return spreadsheet.worksheet("Pets")
+
+
+def get_users_sheet():
+
+    spreadsheet = get_spreadsheet()
+
+    return spreadsheet.worksheet("Users")
 
 
 # ============================================================
-# WEIGHTS
+# WEIGHT FUNCTIONS
 # ============================================================
 
-def save_weight(pet, grams, username):
+def save_weight(
+    pet,
+    grams,
+    username,
+    telegram_id
+):
 
     worksheet = get_worksheet()
 
@@ -66,7 +79,8 @@ def save_weight(pet, grams, username):
         timestamp,
         pet,
         grams,
-        username
+        username,
+        str(telegram_id)
     ])
 
 
@@ -98,8 +112,8 @@ def get_week():
             results.append(row)
 
     results.sort(
-        key=lambda r: datetime.strptime(
-            r["timestamp"],
+        key=lambda row: datetime.strptime(
+            row["timestamp"],
             "%Y-%m-%d %H:%M:%S"
         )
     )
@@ -135,8 +149,8 @@ def get_month():
             results.append(row)
 
     results.sort(
-        key=lambda r: datetime.strptime(
-            r["timestamp"],
+        key=lambda row: datetime.strptime(
+            row["timestamp"],
             "%Y-%m-%d %H:%M:%S"
         )
     )
@@ -144,7 +158,7 @@ def get_month():
     return results
 
 
-def delete_last_weight(username):
+def delete_last_weight(telegram_id):
 
     worksheet = get_worksheet()
 
@@ -154,44 +168,46 @@ def delete_last_weight(username):
     if len(rows) <= 1:
         return None
 
-    # Search backwards for this user's latest entry
-    for sheet_row_number in range(len(rows), 1, -1):
+    # Search backwards through the sheet.
+    # This finds the latest entry belonging
+    # to this Telegram user.
+    for sheet_row_number in range(
+        len(rows),
+        1,
+        -1
+    ):
 
-        row = rows[sheet_row_number - 1]
+        row = rows[
+            sheet_row_number - 1
+        ]
 
-        # timestamp | pet | weight | user
-        if len(row) >= 4:
+        # timestamp | pet | weight | user | telegram_id
+        if len(row) < 5:
+            continue
 
-            row_user = row[3].strip().lower()
+        row_telegram_id = row[4].strip()
 
-            if row_user == username.lower():
+        if row_telegram_id == str(telegram_id):
 
-                deleted = {
-                    "timestamp": row[0],
-                    "pet": row[1],
-                    "weight": row[2],
-                    "user": row[3]
-                }
+            deleted = {
+                "timestamp": row[0],
+                "pet": row[1],
+                "weight": row[2],
+                "user": row[3]
+            }
 
-                worksheet.delete_rows(
-                    sheet_row_number
-                )
+            worksheet.delete_rows(
+                sheet_row_number
+            )
 
-                return deleted
+            return deleted
 
     return None
 
 
 # ============================================================
-# PETS
+# PET FUNCTIONS
 # ============================================================
-
-def get_pets_sheet():
-
-    spreadsheet = get_spreadsheet()
-
-    return spreadsheet.worksheet("Pets")
-
 
 def get_pet_list():
 
@@ -215,8 +231,8 @@ def add_pet(name):
     sheet = get_pets_sheet()
 
     pets = [
-        p.lower()
-        for p in get_pet_list()
+        pet.lower()
+        for pet in get_pet_list()
     ]
 
     if name.lower() in pets:
@@ -231,53 +247,85 @@ def add_pet(name):
 
 
 # ============================================================
-# USERS
+# USER FUNCTIONS
 # ============================================================
 
-def get_users_sheet():
-
-    spreadsheet = get_spreadsheet()
-
-    return spreadsheet.worksheet("Users")
-
-
-def get_user_list():
+def get_user(telegram_id):
 
     sheet = get_users_sheet()
 
-    values = sheet.col_values(1)
+    rows = sheet.get_all_records()
 
-    if len(values) <= 1:
+    telegram_id = str(telegram_id)
 
-        return []
+    for row in rows:
 
-    return [
-        user.strip()
-        for user in values[1:]
-        if user.strip()
-    ]
+        stored_id = str(
+            row.get("telegram_id", "")
+        ).strip()
 
+        if stored_id == telegram_id:
 
-def user_exists(username):
+            return row.get(
+                "username",
+                ""
+            ).strip()
 
-    users = get_user_list()
-
-    return any(
-        user.lower() == username.lower()
-        for user in users
-    )
+    return None
 
 
-def add_user(username):
+def save_user(
+    telegram_id,
+    username
+):
 
     sheet = get_users_sheet()
 
-    if user_exists(username):
+    telegram_id = str(telegram_id)
 
-        return False
+    rows = sheet.get_all_records()
 
+    # Update existing user
+    for index, row in enumerate(rows, start=2):
+
+        stored_id = str(
+            row.get("telegram_id", "")
+        ).strip()
+
+        if stored_id == telegram_id:
+
+            sheet.update_cell(
+                index,
+                2,
+                username
+            )
+
+            return
+
+
+    # Add new user
     sheet.append_row([
+        telegram_id,
         username
     ])
 
-    return True
+
+def username_exists(username):
+
+    sheet = get_users_sheet()
+
+    rows = sheet.get_all_records()
+
+    username = username.strip().lower()
+
+    for row in rows:
+
+        stored_username = str(
+            row.get("username", "")
+        ).strip().lower()
+
+        if stored_username == username:
+
+            return True
+
+    return False
