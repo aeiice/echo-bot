@@ -1,6 +1,17 @@
 from flask import Flask, request
 
-from telegram import Update
+from functools import wraps
+import logging
+
+from telegram import (
+    BotCommand,
+    ForceReply,
+    MenuButtonCommands,
+    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+    Update,
+)
+from telegram.error import TelegramError
 
 from telegram.ext import (
     Application,
@@ -26,6 +37,8 @@ from lib.sheets import (
     get_user,
     save_user,
     username_exists,
+    is_username_changing,
+    set_username_changing,
 )
 
 
@@ -39,67 +52,108 @@ TOKEN = os.environ.get("TOKEN")
 # START
 # ============================================================
 
-async def start(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
+MAX_NAME_LENGTH = 10
+ADD_PET_PROMPT = "Reply here with your guinea pig's name."
+LOGGER = logging.getLogger(__name__)
 
-    await update.message.reply_text(
-        """🐹 Pig Weight Tracker
+COMMANDS = [
+    BotCommand("start", "Start or show the main menu"),
+    BotCommand("weigh", "How to log a weight"),
+    BotCommand("addpet", "Add a guinea pig"),
+    BotCommand("listpets", "See all guinea pigs"),
+    BotCommand("week", "See the last 7 days"),
+    BotCommand("month", "See the last 30 days"),
+    BotCommand("undo", "Remove your last weigh-in"),
+    BotCommand("user", "Change your display name"),
+]
 
-First, set your username:
-
-/user
-
-Then simply send:
-
-Butter 950g
-
-or
-
-Butter 0.95kg
-
-Commands:
-
-/user
-/addpet Butter
-/listpets
-/week
-/month
-/undo"""
-    )
+MAIN_KEYBOARD = ReplyKeyboardMarkup(
+    [
+        ["⚖️ Log weight", "➕ Add a pig"],
+        ["🐹 See pigs", "📅 Last 7 days"],
+        ["📆 Last 30 days", "↩️ Undo my last weigh-in"],
+    ],
+    resize_keyboard=True,
+    input_field_placeholder="Example: Butter 950g",
+)
 
 
-# ============================================================
-# USER
-# ============================================================
-
-async def user_command(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
-
+async def ask_for_name(update, *, changing=False):
     telegram_id = update.effective_user.id
-
-    current_user = get_user(telegram_id)
-
-    if current_user:
-
-        await update.message.reply_text(
-            f"👤 Your current username is: {current_user}\n\n"
-            "Enter your new preferred username:"
-        )
-
-    else:
-
-        await update.message.reply_text(
-            "👤 Enter your preferred username:"
-        )
-
-    set_username_changing(
-        telegram_id,
-        True
+    set_username_changing(telegram_id, True)
+    prompt = (
+        "What should we call you?\n"
+        "Type your new display name (1–10 characters)."
+        if changing else
+        "🐹 Welcome to ChonkyPigs!\n\n"
+        "What should we call you? Type your name (1–10 characters) to get started."
     )
+    await update.effective_message.reply_text(prompt, reply_markup=ReplyKeyboardRemove())
+
+
+async def show_menu(update, name):
+    await update.effective_message.reply_text(
+        f"🐹 Hi, {name}!\n\n"
+        "To record a weight, type the pig’s name and weight, like Butter 950g.\n"
+        "Use the buttons below to add a pig or see past weights.",
+        reply_markup=MAIN_KEYBOARD,
+    )
+
+
+async def start(update, context):
+    try:
+        await context.bot.set_my_commands(COMMANDS)
+        if update.effective_chat.type == "private":
+            await context.bot.set_chat_menu_button(
+                chat_id=update.effective_chat.id, menu_button=MenuButtonCommands()
+            )
+    except TelegramError:
+        LOGGER.warning("Could not update the Telegram command menu", exc_info=True)
+
+    name = get_user(update.effective_user.id)
+    if not name:
+        await ask_for_name(update)
+        return
+
+    if is_username_changing(update.effective_user.id):
+        set_username_changing(update.effective_user.id, False)
+    await show_menu(update, name)
+
+
+async def user_command(update, context):
+    await ask_for_name(update, changing=bool(get_user(update.effective_user.id)))
+
+
+def requires_name(handler):
+    @wraps(handler)
+    async def wrapped(update, context):
+        if not get_user(update.effective_user.id):
+            await ask_for_name(update)
+            return
+        if is_username_changing(update.effective_user.id):
+            await update.effective_message.reply_text(
+                "Type your new name first, or use /start to return to the menu."
+            )
+            return
+        await handler(update, context)
+    return wrapped
+
+
+async def weigh(update, context):
+    pets = get_pet_list()
+    if not pets:
+        await update.effective_message.reply_text(
+            "Add your first guinea pig with ➕ Add a pig. Then you can log its weight.",
+            reply_markup=MAIN_KEYBOARD,
+        )
+        return
+    await update.effective_message.reply_text(
+        f"⚖️ Type the pig’s name followed by its weight.\n\n"
+        f"For example: {pets[0]} 950g or {pets[0]} 0.95kg.\n"
+        "Then tap Send. Use 🐹 See pigs to check the names.",
+        reply_markup=MAIN_KEYBOARD,
+    )
+
 
 # ============================================================
 # ADD PET
@@ -110,24 +164,25 @@ async def addpet(
     context: ContextTypes.DEFAULT_TYPE
 ):
 
-    if len(context.args) == 0:
-
-        await update.message.reply_text(
-            "Usage:\n/addpet Butter"
+    name = " ".join(context.args or []).strip()
+    if not name:
+        await update.effective_message.reply_text(
+            ADD_PET_PROMPT,
+            reply_markup=ForceReply(selective=True, input_field_placeholder="Example: Butter"),
+            reply_to_message_id=update.effective_message.message_id,
         )
-
         return
+    await save_pet_reply(update, name)
 
-    name = " ".join(
-        context.args
-    ).strip()
 
+async def save_pet_reply(update, name):
     success = add_pet(name)
 
     if success:
 
         await update.message.reply_text(
-            f"✅ Added pet: {name.title()}"
+            f"✅ Added {name.title()}! To log a weight, type {name.title()} 950g.",
+            reply_markup=MAIN_KEYBOARD
         )
 
     else:
@@ -140,6 +195,22 @@ async def addpet(
 # ============================================================
 # LIST PETS
 # ============================================================
+
+async def send_list(message, title, lines):
+    # Keep each reply below Telegram's message limit, including emoji.
+    page = title
+    for line in lines:
+        remaining = line
+        while remaining:
+            room = 1800 - len(page) - 1
+            if room <= 0 or (len(remaining) > room and page != title):
+                await message.reply_text(page, reply_markup=MAIN_KEYBOARD)
+                page = title
+                continue
+            page += "\n" + remaining[:room]
+            remaining = remaining[room:]
+    await message.reply_text(page, reply_markup=MAIN_KEYBOARD)
+
 
 async def listpets(
     update: Update,
@@ -156,16 +227,7 @@ async def listpets(
 
         return
 
-    message = "🐹 Current pigs\n\n"
-
-    for pet in pets:
-
-        message += f"• {pet}\n"
-
-    await update.message.reply_text(
-        message
-    )
-
+    await send_list(update.effective_message, "🐹 Current pigs", (f"• {pet}" for pet in pets))
 
 # ============================================================
 # NORMAL TEXT / WEIGHT ENTRY
@@ -182,92 +244,55 @@ async def echo(
 
         telegram_id = update.effective_user.id
 
-        # ------------------------------------------------
-        # USERNAME CHANGE MODE
-        # ------------------------------------------------
-
-        if is_username_changing(telegram_id):
-
-            username = text.strip()
-
-            if not username:
-
-                await update.message.reply_text(
-                    "⚠️ Username cannot be empty.\n\n"
-                    "Please enter your preferred username:"
-                )
-
-                return
-
-            if len(username) > 30:
-
-                await update.message.reply_text(
-                    "⚠️ Username must be 30 characters or fewer."
-                )
-
-                return
-
-            if username_exists(username):
-
-                # Allow the user to keep the same username
-                current_user = get_user(telegram_id)
-
-                if username.lower() != current_user.lower():
-
-                    await update.message.reply_text(
-                        "⚠️ That username is already in use.\n\n"
-                        "Please choose another:"
-                    )
-
-                    return
-
-            save_user(
-                telegram_id,
-                username
-            )
-
-            set_username_changing(
-                telegram_id,
-                False
-            )
-
-            await update.message.reply_text(
-                f"✅ Username changed to: {username}"
-            )
-
-            return
-
-        # ------------------------------------------------
-        # NORMAL USER CHECK
-        # ------------------------------------------------
-
         current_user = get_user(telegram_id)
+        if is_username_changing(telegram_id):
+            if text in BUTTON_HANDLERS or not text or len(text) > MAX_NAME_LENGTH:
+                await update.message.reply_text(
+                    "Please type a name with 1–10 characters."
+                )
+                return
 
-        if current_user is None:
+            if username_exists(text) and text.lower() != (current_user or "").lower():
+                await update.message.reply_text(
+                    "That name is already taken. Please try a different name."
+                )
+                return
 
-            await update.message.reply_text(
-                "⚠️ Please set your username first.\n\n"
-                "Use /user"
-            )
-
+            save_user(telegram_id, text)
+            await show_menu(update, text)
             return
 
-        # ------------------------------------------------
-        # NORMAL WEIGHT ENTRY
-        # ------------------------------------------------
+        if not current_user:
+            await ask_for_name(update)
+            return
 
-        result = parse_weight(text)
+        button_handler = BUTTON_HANDLERS.get(text)
+        if button_handler:
+            await button_handler(update, context)
+            return
+
+        replied_to = update.message.reply_to_message
+        if (
+            replied_to
+            and replied_to.from_user
+            and replied_to.from_user.id == context.bot.id
+            and replied_to.text == ADD_PET_PROMPT
+        ):
+            if text:
+                await save_pet_reply(update, text)
+            return
+
+        try:
+            result = parse_weight(text)
+        except (ValueError, OverflowError):
+            result = None
 
         if result is None:
-
             await update.message.reply_text(
-                "❌ Invalid format.\n\n"
-                "Example:\n"
-                "Butter 900g\n\n"
-                "or\n\n"
-                "Butter 0.9kg"
+                "Type the pig’s name and weight, like Butter 950g or Butter 0.95kg.\n"
+                "Use ⚖️ Log weight for help.",
+                reply_markup=MAIN_KEYBOARD,
             )
-
             return
 
         if result == "UNKNOWN_PET":
@@ -296,12 +321,10 @@ async def echo(
 Weight: {grams / 1000:.3f} kg"""
         )
 
-    except Exception as e:
-
+    except Exception:
+        LOGGER.exception("Telegram action failed")
         await update.message.reply_text(
-            f"❌ Error\n\n"
-            f"{type(e).__name__}\n"
-            f"{e}"
+            "Something went wrong. Please try again in a moment."
         )
 
 # ============================================================
@@ -325,45 +348,21 @@ async def week(
 
             return
 
-        message = (
-            "📅 All Pigs — Last 7 Days\n\n"
-        )
-
+        lines = []
         for row in rows:
+            timestamp = datetime.strptime(row["timestamp"], "%Y-%m-%d %H:%M:%S")
+            weight = int(float(row["weight"]))
+            user = row.get("user") or row.get("username")
+            line = f"{timestamp.strftime('%d %b %I:%M %p')} • {row['pet']} — {weight}g"
+            if user:
+                line += f" ({user})"
+            lines.append(line)
+        await send_list(update.effective_message, "📅 All Pigs — Last 7 Days", lines)
 
-            dt = datetime.strptime(
-                row["timestamp"],
-                "%Y-%m-%d %H:%M:%S"
-            )
-
-            weight = int(
-                float(row["weight"])
-            )
-
-            message += (
-                f"{dt.strftime('%d %b %I:%M %p')} "
-                f"• {row['pet']} "
-                f"- {weight}g"
-            )
-
-            if row.get("user"):
-
-                message += (
-                    f" ({row['user']})"
-                )
-
-            message += "\n"
-
+    except Exception:
+        LOGGER.exception("Telegram action failed")
         await update.message.reply_text(
-            message
-        )
-
-    except Exception as e:
-
-        await update.message.reply_text(
-            f"❌ Error\n\n"
-            f"{type(e).__name__}\n"
-            f"{e}"
+            "Something went wrong. Please try again in a moment."
         )
 
 
@@ -388,45 +387,21 @@ async def month(
 
             return
 
-        message = (
-            "📅 All Pigs — Last 30 Days\n\n"
-        )
-
+        lines = []
         for row in rows:
+            timestamp = datetime.strptime(row["timestamp"], "%Y-%m-%d %H:%M:%S")
+            weight = int(float(row["weight"]))
+            user = row.get("user") or row.get("username")
+            line = f"{timestamp.strftime('%d %b')} • {row['pet']} — {weight}g"
+            if user:
+                line += f" ({user})"
+            lines.append(line)
+        await send_list(update.effective_message, "📅 All Pigs — Last 30 Days", lines)
 
-            dt = datetime.strptime(
-                row["timestamp"],
-                "%Y-%m-%d %H:%M:%S"
-            )
-
-            weight = int(
-                float(row["weight"])
-            )
-
-            message += (
-                f"{dt.strftime('%d %b')} "
-                f"• {row['pet']} "
-                f"- {weight}g"
-            )
-
-            if row.get("user"):
-
-                message += (
-                    f" ({row['user']})"
-                )
-
-            message += "\n"
-
+    except Exception:
+        LOGGER.exception("Telegram action failed")
         await update.message.reply_text(
-            message
-        )
-
-    except Exception as e:
-
-        await update.message.reply_text(
-            f"❌ Error\n\n"
-            f"{type(e).__name__}\n"
-            f"{e}"
+            "Something went wrong. Please try again in a moment."
         )
 
 
@@ -487,18 +462,26 @@ async def undo(
 📅 {dt.strftime("%d %b %Y %I:%M %p")}"""
         )
 
-    except Exception as e:
-
+    except Exception:
+        LOGGER.exception("Telegram action failed")
         await update.message.reply_text(
-            f"❌ Error\n\n"
-            f"{type(e).__name__}\n"
-            f"{e}"
+            "Something went wrong. Please try again in a moment."
         )
 
 
 # ============================================================
 # MAIN TELEGRAM APPLICATION
 # ============================================================
+
+BUTTON_HANDLERS = {
+    "⚖️ Log weight": weigh,
+    "➕ Add a pig": addpet,
+    "🐹 See pigs": listpets,
+    "📅 Last 7 days": week,
+    "📆 Last 30 days": month,
+    "↩️ Undo my last weigh-in": undo,
+}
+
 
 async def main(update_json):
 
@@ -509,58 +492,24 @@ async def main(update_json):
         .build()
     )
 
-    application.add_handler(
-        CommandHandler(
-            "start",
-            start
+    new_message = filters.UpdateType.MESSAGE
+    application.add_handler(CommandHandler("start", start, filters=new_message))
+    application.add_handler(CommandHandler("user", user_command, filters=new_message))
+    for command, handler in (
+        ("weigh", weigh),
+        ("addpet", addpet),
+        ("listpets", listpets),
+        ("week", week),
+        ("month", month),
+        ("undo", undo),
+    ):
+        application.add_handler(
+            CommandHandler(command, requires_name(handler), filters=new_message)
         )
-    )
-
-    application.add_handler(
-        CommandHandler(
-            "user",
-            user_command
-        )
-    )
-
-    application.add_handler(
-        CommandHandler(
-            "addpet",
-            addpet
-        )
-    )
-
-    application.add_handler(
-        CommandHandler(
-            "listpets",
-            listpets
-        )
-    )
-
-    application.add_handler(
-        CommandHandler(
-            "week",
-            week
-        )
-    )
-
-    application.add_handler(
-        CommandHandler(
-            "month",
-            month
-        )
-    )
-
-    application.add_handler(
-        CommandHandler(
-            "undo",
-            undo
-        )
-    )
 
     application.add_handler(
         MessageHandler(
-            filters.TEXT & ~filters.COMMAND,
+            new_message & filters.TEXT & ~filters.COMMAND,
             echo
         )
     )
@@ -572,11 +521,10 @@ async def main(update_json):
         application.bot
     )
 
-    await application.process_update(
-        update
-    )
-
-    await application.shutdown()
+    try:
+        await application.process_update(update)
+    finally:
+        await application.shutdown()
 
 
 # ============================================================
